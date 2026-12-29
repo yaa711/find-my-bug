@@ -1,5 +1,18 @@
 # Validation record
 
+## Guided workbench — 2026-12-29
+
+Tested the staged frontend with the backend and tests from `601c7f3` on macOS. The comparison used a local Docker runner and headless Chrome.
+
+- The TypeScript check, Vite production build and Prettier check passed.
+- All 41 Python tests passed with `LAB_DOCKER_TESTS=1`, including Docker integration tests.
+- All 11 Playwright tests passed with `LAB_REFRESH_DEMOS=1 LAB_DOCKER_TESTS=1 LAB_TEST_PORT=8876 LAB_BROWSER_CHANNEL=chrome npm --prefix frontend run test:e2e`. Two tests are opt-in, covering documentation captures and a real Docker draft repair.
+- The built-in sorting example shrank from 12 values to `[0, 0]`. The fix passed the regression and all 100 separate inputs. A custom Python repair also passed both checks. Both exported reports showed zero overlap with previously tested inputs.
+- Inspected the desktop and 390 px phone captures. Automated layout checks covered widths from 320 through 1440 px. These were browser viewports, with no physical phone test.
+- The Docker smoke comparison completed both trials. Both reducers found valid results for `sort-drop-last`, and `sort-control` passed. The stored pilot results are unchanged.
+
+## Earlier validation
+
 Date: 2026-09-05. Local environment: macOS, Python 3.13.1, Node 26.8.1, Chrome headless through Playwright 1.63.0.
 
 ## Completed

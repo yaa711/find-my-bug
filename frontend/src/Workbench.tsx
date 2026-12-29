@@ -1,8 +1,24 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { download, errorMessage, request } from "./api";
 import { Icon } from "./Icons";
-import { Results } from "./Results";
+import { Editor, lessons } from "./Editor";
+import { History, Evidence, Checked } from "./Evidence";
+import { Guide, Settings, defaults, valid } from "./Panels";
+import { RunDetails, STATUS } from "./Results";
 import type { Health, Report, Task, Verification } from "./types";
+
+type Mode = "demo" | "custom" | "compare";
+const icons = {
+  sort: "sort",
+  first_index: "search",
+  max_subarray: "wave",
+} as const;
+const shortcut = (
+  <kbd aria-hidden="true">
+    {navigator.platform.includes("Mac") ? "⌘" : "Ctrl"} ↵
+  </kbd>
+);
+
 export function Workbench({
   tasks,
   initialHealth,
@@ -10,522 +26,662 @@ export function Workbench({
   tasks: Task[];
   initialHealth: Health;
 }) {
-  const [taskId, setTaskId] = useState(tasks[0].id);
+  const [task, setTask] = useState(tasks[0]);
   const [health, setHealth] = useState(initialHealth);
-  const [mode, setMode] = useState<"demo" | "custom">("demo");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [variant, setVariant] = useState<"buggy" | "correct">("buggy");
-  const [code, setCode] = useState(tasks[0].buggy);
-  const [strategy, setStrategy] = useState<"single" | "block">("block");
-  const [profile, setProfile] = useState<"demo" | "evaluation">("demo");
-  const [seed, setSeed] = useState("42");
-  const [count, setCount] = useState("100");
-  const [budget, setBudget] = useState("100");
-  // Keep executed evidence separate from the editable draft: later edits must not
-  // make an old result appear to describe code that was never tested.
+  const [mode, setMode] = useState<Mode>("demo");
+  const [settings, setSettings] = useState(defaults);
+  const [options, setOptions] = useState(settings);
+  const [example, setExample] = useState(variant);
   const [report, setReport] = useState<Report | null>(null);
-  const [verification, setVerification] = useState<Verification | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [verified, setVerified] = useState<Verification | null>(null);
+  const [showCheck, setShowCheck] = useState(false);
+  const [index, setIndex] = useState(0);
+  const [hint, setHint] = useState(0);
   const [error, setError] = useState("");
+  const [pending, setPending] = useState<"run" | "verify" | null>(null);
   const [guide, setGuide] = useState(false);
-  const task = tasks.find((t) => t.id === taskId)!;
-  const displayedCode = mode === "demo" ? task[variant] : code;
-  const settingsValid =
-    [seed, count, budget].every((value) => /^\d+$/.test(value)) &&
-    Number(seed) <= 4294967295 &&
-    Number(count) >= 1 &&
-    Number(count) <= 500 &&
-    Number(budget) <= 500;
-  const canRun =
-    settingsValid &&
-    !busy &&
-    (mode === "demo" || health.runner.available) &&
-    displayedCode.trim().length > 0;
-  function selectTask(next: Task) {
-    setTaskId(next.id);
-    setCode(next.buggy);
-    setVariant("buggy");
+  const config = useRef<HTMLDialogElement>(null);
+  const results = useRef<HTMLElement>(null);
+  const runButton = useRef<HTMLButtonElement>(null);
+  const busy = !!pending;
+  const editing = mode === "custom";
+  const compare = mode === "compare";
+  const runner = health.runner.available;
+  const draft = drafts[task.id] ?? task[variant].trimEnd();
+  const history = report?.shrink?.stable ? report.shrink : null;
+  const last = (history?.steps.length ?? 1) - 1;
+  const frame = history?.steps[index] ?? report?.failure;
+  const checked = showCheck ? verified : null;
+  const demoFailure =
+    report?.status === "wrong_answer" &&
+    report.source.mode === "demo" &&
+    report.source.variant === "buggy";
+  const showingLesson = demoFailure && !editing && !compare && !checked;
+  const trail = !!history && history.steps.length > 1 && !compare && !checked;
+  const lesson = lessons[task.id as keyof typeof lessons];
+  const configValid = valid(options);
+  const customReady =
+    runner && !!draft.trim() && new TextEncoder().encode(draft).length <= 24000;
+  const canRun = !busy && (!editing || customReady);
+  const displayed = editing
+    ? draft
+    : compare || checked?.source.mode === "demo"
+      ? task.correct
+      : task[variant];
+  const ranDraft =
+    report?.source.mode === "custom" && report.source.code === draft;
+  const draftNote = checked
+    ? "Showing results for the last checked draft."
+    : ranDraft
+      ? "The results match this draft."
+      : report?.source.mode === "custom"
+        ? "Draft changed. Results still show the previous run."
+        : verified?.source.mode === "custom"
+          ? "Showing the original example results. Run your draft to check it again."
+          : !runner
+            ? "Your draft hasn’t run. Start Docker and check the runner."
+            : "Your draft hasn’t run.";
+  const checkCustom =
+    editing && !!report?.failure && report.status !== "infrastructure_error";
+
+  function reset(next = task) {
+    setTask(next);
+    setMode("demo");
     setReport(null);
-    setVerification(null);
+    setVerified(null);
+    setHint(0);
+    setIndex(0);
+    setShowCheck(false);
     setError("");
-    setGuide(false);
+    setVariant("buggy");
   }
-  async function run() {
-    setBusy(true);
+  function changeMode(next: Mode) {
+    if (next === "custom" && drafts[task.id] === undefined)
+      setDrafts((prev) => ({ ...prev, [task.id]: draft }));
+    setMode(next);
+    setShowCheck(false);
     setError("");
-    setVerification(null);
-    try {
-      const result = await request<Report>("run", {
-        task: taskId,
-        mode,
-        variant,
-        code: displayedCode,
-        seed: Number(seed),
-        count: Number(count),
-        shrink_budget: Number(budget),
-        strategy,
-        profile,
-      });
-      setReport(result);
-    } catch (error) {
-      setError(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
+    if (next === "compare") setIndex(last);
   }
-  async function refreshRunner() {
+  function changeDraft(code: string) {
+    setDrafts((prev) => ({ ...prev, [task.id]: code }));
+    setShowCheck(false);
+  }
+  async function refresh() {
     try {
       setHealth(await request<Health>("health"));
       setError("");
-    } catch (error) {
-      setError(errorMessage(error));
+    } catch (err) {
+      setError(errorMessage(err));
     }
   }
-  return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <a href="/" className="brand" aria-label="Find My Bug home">
-          <span className="brand-mark">[·]</span>
-          <span>
-            Find My Bug<span className="brand-sub">PYTHON PRACTICE</span>
-          </span>
-        </a>
-        <div className="workspace-label">
-          <span className="status-dot" /> LOCAL WORKSPACE
-        </div>
-        <nav aria-label="Workspace navigation">
-          <button
-            className={`nav-item ${!guide ? "active" : ""}`}
-            onClick={() => setGuide(false)}
-          >
-            <Icon name="flask" /> Workbench{" "}
-            <span className="nav-count">01</span>
-          </button>
-          <button
-            className={`nav-item ${guide ? "active" : ""}`}
-            onClick={() => setGuide(true)}
-          >
-            <Icon name="book" /> How it works
-          </button>
-        </nav>
-        <div className="sidebar-section-title">
-          PROBLEMS <span>03</span>
-        </div>
-        <nav className="task-list" aria-label="Choose a problem">
-          {tasks.map((item, i) => (
-            <button
-              key={item.id}
-              disabled={busy}
-              aria-pressed={taskId === item.id}
-              className={`task-link ${taskId === item.id ? "selected" : ""}`}
-              onClick={() => selectTask(item)}
-            >
-              <span className="task-number">0{i + 1}</span>
-              <span>{item.name}</span>
-              {taskId === item.id ? <span className="tiny-dot" /> : null}
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="research-note">
-            <Icon name="layers" />
-            <strong>A small example can help</strong>
-            <p>
-              Find an input your code misses.
-              <br />
-              Make a change. Check it again.
-            </p>
-          </div>
-          <div className="version">
-            <span>v{health.version}</span>
-            <span>LEARN BY TESTING</span>
-          </div>
-        </div>
-      </aside>
+  async function run() {
+    if (!canRun) return;
+    setPending("run");
+    setError("");
+    try {
+      const data = await request<Report>("run", {
+        task: task.id,
+        mode: editing ? "custom" : "demo",
+        variant,
+        ...(editing ? { code: draft } : {}),
+        seed: Number(settings.seed),
+        count: Number(settings.count),
+        shrink_budget: Number(settings.budget),
+        strategy: settings.strategy,
+        profile: settings.profile,
+      });
+      setReport(data);
+      setVerified(null);
+      setShowCheck(false);
+      setHint(0);
+      setIndex(data.shrink?.stable ? data.shrink.steps.length - 1 : 0);
+      if (data.status === "infrastructure_error") void refresh();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setPending(null);
+    }
+  }
+  async function check() {
+    if (!report || busy || (!compare && !editing) || (editing && !customReady))
+      return;
+    setPending("verify");
+    setError("");
+    try {
+      const result = await request<Verification>("verify", {
+        run_id: report.run_id,
+        count: 100,
+        ...(editing
+          ? { mode: "custom", code: draft }
+          : { mode: "demo", variant: "correct" }),
+      });
+      setVerified(result);
+      setShowCheck(true);
+      setIndex(last);
+      if (!editing) setMode("demo");
+      if (result.status === "infrastructure_error") void refresh();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setPending(null);
+    }
+  }
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (
+        document.querySelector("dialog[open]") ||
+        e.key !== "Enter" ||
+        (!e.ctrlKey && !e.metaKey) ||
+        e.isComposing ||
+        guide
+      )
+        return;
+      e.preventDefault();
+      // Only the actual test button owns this shortcut. Never advance a lesson.
+      if (!e.repeat) runButton.current?.click();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [guide]);
+  useEffect(() => {
+    if (
+      !busy &&
+      (report || checked) &&
+      window.matchMedia("(max-width:800px)").matches
+    )
+      results.current?.scrollIntoView({ block: "nearest" });
+  }, [report, checked, busy]);
 
-      <main className="main-panel">
-        <header className="topbar">
-          <div className="breadcrumb">
-            Workspace <span>/</span>{" "}
-            <strong>{guide ? "How it works" : "Workbench"}</strong>
+  const fixLink = (
+    <button
+      className={!runner && (editing || hint) ? "main-btn" : "hint"}
+      disabled={busy}
+      onClick={() => changeMode("compare")}
+    >
+      <Icon name="code" size={17} />
+      See a fix
+    </button>
+  );
+  const editLink = (
+    <button
+      className={runner ? "main-btn" : "hint"}
+      disabled={busy}
+      onClick={() => changeMode("custom")}
+    >
+      <Icon name="edit" size={17} />
+      {drafts[task.id] !== undefined
+        ? "Edit draft"
+        : runner
+          ? "Edit a copy"
+          : "Edit a draft"}
+    </button>
+  );
+  const runAction = (
+    <button
+      ref={runButton}
+      disabled={!canRun}
+      onClick={run}
+      className="main-btn"
+    >
+      <Icon name="play" size={17} />
+      {pending === "run"
+        ? "Testing…"
+        : editing
+          ? "Run my code"
+          : "Find a failing case"}
+      {shortcut}
+    </button>
+  );
+  const checkAction = (
+    <button
+      ref={runButton}
+      disabled={busy || (editing && !customReady)}
+      onClick={check}
+      className="main-btn"
+    >
+      <Icon name={editing ? "play" : "check"} size={17} />
+      {pending === "verify"
+        ? "Checking…"
+        : editing
+          ? "Run my code"
+          : "Check fix"}
+      {shortcut}
+    </button>
+  );
+  function actions() {
+    if (checked)
+      return (
+        <>
+          <button
+            className="hint"
+            onClick={() => changeMode(report!.source.mode)}
+          >
+            <Icon name="reset" />
+            Review failure
+          </button>
+          {checked.status === "passed" &&
+          checked.regression?.status === "passed" ? (
+            <button
+              className="soft"
+              onClick={() =>
+                reset(tasks[(tasks.indexOf(task) + 1) % tasks.length])
+              }
+            >
+              Next problem
+              <Icon name="right" />
+            </button>
+          ) : (
+            <button className="soft" onClick={() => changeMode("custom")}>
+              Edit draft
+            </button>
+          )}
+        </>
+      );
+    if (compare)
+      return (
+        <>
+          <button
+            className="hint"
+            disabled={busy}
+            onClick={() => changeMode(report!.source.mode)}
+          >
+            <Icon name="back" />
+            Original code
+          </button>
+          {checkAction}
+        </>
+      );
+    if (editing && !runner && checkCustom)
+      return (
+        <>
+          <button className="hint" onClick={() => changeMode("demo")}>
+            Back to example
+          </button>
+          {fixLink}
+        </>
+      );
+    if (editing)
+      return (
+        <>
+          {report?.failure && report.status !== "infrastructure_error" ? (
+            fixLink
+          ) : (
+            <button
+              className="hint"
+              disabled={busy}
+              onClick={() => changeMode("demo")}
+            >
+              Back to example
+            </button>
+          )}
+          {checkCustom ? checkAction : runAction}
+        </>
+      );
+    if (showingLesson) {
+      if (!hint)
+        return (
+          <>
+            {fixLink}
+            <button className="main-btn" onClick={() => setHint(1)}>
+              <Icon name="bulb" size={17} />
+              Get a hint
+            </button>
+          </>
+        );
+      return runner ? (
+        <>
+          {fixLink}
+          {editLink}
+        </>
+      ) : (
+        <>
+          {editLink}
+          {fixLink}
+        </>
+      );
+    }
+    return runAction;
+  }
+  const replay = trail && (
+    <History
+      key={report!.run_id}
+      shrink={history!}
+      index={index}
+      select={setIndex}
+      disabled={busy}
+    />
+  );
+  return (
+    <div className="workbench">
+      <header className="mast">
+        <div className="bounds">
+          <div className="brand">
+            <img src="/favicon.svg" alt="" width={36} height={36} />
+            Find My Bug
           </div>
-          <span className="local-badge">
-            <span className="status-dot" /> Local · No API key needed
-          </span>
-        </header>
-        {guide ? (
-          <Guide onBack={() => setGuide(false)} />
-        ) : (
-          <div className="page-content">
-            <div className="page-heading">
-              <div>
-                <div className="eyebrow">
-                  PRACTICE WITH THREE PYTHON PROBLEMS
-                </div>
-                <h1>Find the input that breaks your code.</h1>
-                <p>Try an example, spot the difference, and check your fix.</p>
-              </div>
+          <nav aria-label="Problems">
+            {tasks.map((item) => (
               <button
-                className="secondary export-button"
-                disabled={!report || busy}
-                onClick={() =>
-                  report &&
-                  download(`find-my-bug-${report.run_id.slice(0, 8)}.json`, {
-                    ...report,
-                    verification,
-                  })
-                }
+                className="topic"
+                key={item.id}
+                disabled={busy}
+                aria-pressed={item.id === task.id}
+                onClick={() => {
+                  if (item.id !== task.id) reset(item);
+                  setGuide(false);
+                }}
               >
-                <Icon name="download" /> Export results
+                <Icon name={icons[item.id as keyof typeof icons]} />
+                {item.name}
+              </button>
+            ))}
+          </nav>
+          <button
+            className="help"
+            aria-label="How it works"
+            disabled={busy}
+            onClick={() => setGuide(!guide)}
+          >
+            <Icon name="book" />
+            <span>How it works</span>
+          </button>
+        </div>
+      </header>
+      {guide ? (
+        <Guide onBack={() => setGuide(false)} />
+      ) : (
+        <main className="bounds">
+          <section className="brief">
+            <div>
+              <h1>{task.name}</h1>
+              <p>{lesson.brief}</p>
+            </div>
+            {task.id === "sort" ? (
+              <img
+                className="keys"
+                src="/sorting.svg"
+                alt="Sorting 3, 1, 3 gives 1, 3, 3. Both threes stay in the list."
+              />
+            ) : (
+              <div className="worked">
+                <code>
+                  {task.id === "first_index"
+                    ? "[1, 3, 3], target = 3"
+                    : "[−2, 3, −1, 2]"}
+                </code>
+                <Icon name="arrow" />
+                <code>{task.id === "first_index" ? "1" : "4"}</code>
+              </div>
+            )}
+          </section>
+          {error && (
+            <div className="error-banner" role="alert">
+              {error}
+              <button
+                className="ib"
+                onClick={() => setError("")}
+                aria-label="Dismiss"
+              >
+                <Icon name="close" />
               </button>
             </div>
-
-            <div className="pipeline">
-              <div className="pipeline-step current">
-                <span>01</span> Write code
-              </div>
-              <i />
-              <div className={`pipeline-step ${report ? "current" : ""}`}>
-                <span>02</span> Find a failing case
-              </div>
-              <i />
-              <div className={`pipeline-step ${verification ? "current" : ""}`}>
-                <span>03</span> Check your fix
-              </div>
-              <small>Start with the example below</small>
-            </div>
-
-            <section className="task-overview">
-              <div className="task-heading">
-                <span className="task-icon">
-                  <Icon name="code" size={22} />
-                </span>
-                <div>
-                  <div className="eyebrow">{task.tag}</div>
-                  <h2>{task.name}</h2>
-                </div>
-              </div>
-              <p>{task.description}</p>
-              <div className="problem-example">
-                <strong>Example</strong>
-                <code>
-                  {task.id === "sort"
-                    ? "[3, 1, 3] → [1, 3, 3]"
-                    : task.id === "first_index"
-                      ? "[1, 3, 3], target = 3 → 1 (indexes start at 0)"
-                      : "[-2, 3, -1, 2] → 4 (from [3, -1, 2])"}
-                </code>
-              </div>
-            </section>
-
-            {error ? (
-              <div className="error-banner" role="alert">
-                <strong>Action incomplete</strong> {error}
-                <button aria-label="Dismiss error" onClick={() => setError("")}>
-                  <Icon name="close" />
-                </button>
-              </div>
-            ) : null}
-
-            <div className="workbench-grid">
-              <section className="panel code-panel">
-                <div className="panel-heading">
+          )}
+          <div className="bench">
+            <section className="editor">
+              <div className="bar">
+                {compare ? (
                   <h2>
-                    <Icon name="terminal" /> 1. Your code
+                    <Icon name="code" />
+                    Example fix
                   </h2>
-                  <span className="language-tag">Python 3</span>
-                </div>
-                <div className="editor-toolbar">
-                  <div className="segmented" aria-label="Code source">
+                ) : (
+                  <div
+                    className={
+                      checked?.source.mode === "demo" || variant === "correct"
+                        ? "source-tabs working"
+                        : "source-tabs"
+                    }
+                  >
                     <button
                       disabled={busy}
-                      className={mode === "demo" ? "selected" : ""}
-                      aria-pressed={mode === "demo"}
-                      onClick={() => setMode("demo")}
+                      aria-pressed={!editing}
+                      onClick={() => {
+                        if (editing) changeMode("demo");
+                      }}
                     >
-                      Try an example
+                      {checked?.source.mode === "demo" || variant === "correct"
+                        ? "Working example"
+                        : "Example"}
                     </button>
                     <button
                       disabled={busy}
-                      className={mode === "custom" ? "selected" : ""}
-                      aria-pressed={mode === "custom"}
+                      aria-pressed={editing}
                       onClick={() => {
-                        setCode(displayedCode);
-                        setMode("custom");
+                        if (!editing) changeMode("custom");
                       }}
                     >
                       Your code
                     </button>
                   </div>
-                  {mode === "demo" ? (
-                    <select
-                      aria-label="Choose an example"
-                      disabled={busy}
-                      value={variant}
-                      onChange={(e) =>
-                        setVariant(e.target.value as "buggy" | "correct")
-                      }
-                    >
-                      <option value="buggy">Buggy example</option>
-                      <option value="correct">Correct example</option>
-                    </select>
-                  ) : (
-                    <button
-                      className="text-button"
-                      disabled={busy}
-                      onClick={() =>
-                        setCode(
-                          task.id === "first_index"
-                            ? "def solve(numbers, target):\n    # Return the first matching index, or -1.\n    pass\n"
-                            : `def solve(numbers):\n    # ${task.description}\n    pass\n`,
-                        )
-                      }
-                    >
-                      Use starter code
-                    </button>
-                  )}
-                </div>
-                <div className="file-tab">
-                  <span className="file-dot" /> candidate.py{" "}
-                  <span>
-                    {mode === "demo" ? "Read-only example" : "Editable"}
+                )}
+                <div className="language">
+                  <span className="lang">
+                    <img width={17} height={17} src="/python.svg" alt="" />
+                    Python 3
                   </span>
-                </div>
-                <div className="code-editor">
-                  <div className="line-numbers" aria-hidden="true">
-                    {displayedCode.split("\n").map((_, i) => (
-                      <span key={i}>{i + 1}</span>
-                    ))}
-                  </div>
-                  <textarea
-                    aria-label="Candidate Python code"
-                    spellCheck={false}
-                    readOnly={mode === "demo" || busy}
-                    value={displayedCode}
-                    onChange={(e) => setCode(e.target.value)}
-                  />
-                </div>
-                <div className="contract">
-                  <span>FUNCTION</span>
-                  <code>{task.signature}</code>
-                </div>
-                <div className="editor-footer">
-                  <span
-                    className={`status-dot ${mode === "custom" && !health.runner.available ? "amber" : ""}`}
-                  />
-                  <span>
-                    {mode === "demo"
-                      ? "Example code · Choose Your code to edit it"
-                      : health.runner.reason}
-                  </span>
-                  {mode === "custom" ? (
-                    <button className="text-button" onClick={refreshRunner}>
-                      Check again
-                    </button>
-                  ) : null}
-                </div>
-              </section>
-
-              <section className="panel config-panel">
-                <div className="panel-heading">
-                  <h2>
-                    <Icon name="flask" /> Ready to test?
-                  </h2>
-                  <span className="muted">Step 2</span>
-                </div>
-                <div className="config-body">
-                  <p>
-                    Find an input where your answer differs from the expected
-                    answer. No settings needed to try the example.
-                  </p>
-                  <details className="advanced-settings">
-                    <summary>Advanced settings</summary>
-                    <label htmlFor="strategy">Reduction strategy</label>
-                    <select
-                      id="strategy"
-                      value={strategy}
-                      disabled={busy}
-                      onChange={(e) =>
-                        setStrategy(e.target.value as "single" | "block")
-                      }
-                    >
-                      <option value="single">
-                        Single deletion + value simplification
-                      </option>
-                      <option value="block">
-                        Block deletion + value simplification
-                      </option>
-                    </select>
-                    <p className="field-help">
-                      Both strategies use the same value transformations and
-                      failure checks.
-                    </p>
-                    <label htmlFor="profile">Input generation</label>
-                    <select
-                      id="profile"
-                      value={profile}
-                      disabled={busy}
-                      onChange={(e) =>
-                        setProfile(e.target.value as "demo" | "evaluation")
-                      }
-                    >
-                      <option value="demo">Teaching demo</option>
-                      <option value="evaluation">Evaluation</option>
-                    </select>
-                    <p className="field-help">
-                      Evaluation uses seeded random inputs and generic
-                      boundaries, without the teaching examples.
-                    </p>
-                    <label htmlFor="seed">
-                      Random seed <span>SEED</span>
-                    </label>
-                    <input
-                      id="seed"
-                      type="number"
-                      min="0"
-                      max="4294967295"
-                      value={seed}
-                      disabled={busy}
-                      onChange={(e) => setSeed(e.target.value)}
-                    />
-                    <p className="field-help">
-                      Same seed. Same generated inputs.
-                    </p>
-                    <div className="number-fields">
-                      <div>
-                        <label htmlFor="count">Search budget</label>
-                        <input
-                          id="count"
-                          type="number"
-                          min="1"
-                          max="500"
-                          disabled={busy}
-                          value={count}
-                          onChange={(e) => setCount(e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="budget">Reduction budget</label>
-                        <input
-                          id="budget"
-                          type="number"
-                          min="0"
-                          max="500"
-                          disabled={busy}
-                          value={budget}
-                          onChange={(e) => setBudget(e.target.value)}
-                        />
-                      </div>
-                    </div>
-                    <p className="field-help">
-                      Maximum evaluations: 1–500 for search, 0–500 for
-                      reduction.
-                    </p>
-                  </details>
                   <button
-                    className="primary run-button"
-                    disabled={!canRun}
-                    onClick={run}
+                    className="ib"
+                    aria-label="Advanced settings"
+                    title="Advanced settings"
+                    disabled={busy}
+                    onClick={() => {
+                      setOptions(settings);
+                      setExample(variant);
+                      config.current?.showModal();
+                    }}
                   >
-                    {busy ? (
-                      <>
-                        <span className="spinner" /> Finding a failing case…
-                      </>
-                    ) : (
-                      <>
-                        <Icon name="play" /> Find a failing case{" "}
-                        <span className="button-arrow">↗</span>
-                      </>
-                    )}
+                    <Icon name="sliders" />
                   </button>
-                  {!settingsValid ? (
-                    <p className="field-error">
-                      Check the integer ranges in the settings.
-                    </p>
-                  ) : null}
-                  {mode === "custom" && !health.runner.available ? (
-                    <p className="field-error">
-                      Install Docker and build the runner as described in the
-                      README. Built-in demos remain available.
-                    </p>
-                  ) : (
-                    <p className="run-caption">
-                      {busy
-                        ? "Executing real tests. Custom code may take about a minute."
-                        : "We look for a wrong answer, then try to make the input smaller."}
+                </div>
+              </div>
+              <Editor
+                task={task}
+                code={displayed}
+                busy={busy}
+                editing={editing}
+                compare={compare && demoFailure}
+                hint={showingLesson ? hint : 0}
+                setHint={setHint}
+                onEdit={changeDraft}
+                draftNote={draftNote}
+                failing={
+                  !compare &&
+                  !checked &&
+                  frame &&
+                  report?.source.mode === "demo"
+                    ? frame.input
+                    : undefined
+                }
+              />
+              {editing && (
+                <div className="runner">
+                  <code>{task.signature}</code>
+                  {!runner && (
+                    <>
+                      <p>
+                        {health.runner.reason} Built-in examples remain
+                        available.
+                      </p>
+                      <button
+                        className="hint"
+                        disabled={busy}
+                        onClick={refresh}
+                      >
+                        Check again
+                      </button>
+                    </>
+                  )}
+                  {runner && !customReady && (
+                    <p>Enter a complete solve function up to 24,000 bytes.</p>
+                  )}
+                  {checkCustom && runner && (
+                    <p>
+                      Run my code checks the final failure and 100 separate
+                      inputs. Repeated checks use the same set.{" "}
+                      <button disabled={!canRun} onClick={run}>
+                        Start a new search
+                      </button>
                     </p>
                   )}
                 </div>
-              </section>
-            </div>
-
-            <Results
-              key={report?.run_id ?? "empty"}
-              report={report}
-              task={task}
-              health={health}
-              busy={busy}
-              setBusy={setBusy}
-              verification={verification}
-              onVerified={setVerification}
-            />
-            <footer className="page-footer">
-              <button className="footer-guide" onClick={() => setGuide(true)}>
-                How it works ↗
+              )}
+            </section>
+            <section className="output" ref={results} aria-label="Test results">
+              <div className="bar">
+                <h2>
+                  <Icon name="terminal" size={19} />
+                  {compare
+                    ? "Before the fix"
+                    : checked
+                      ? "Fix check"
+                      : editing && report?.source.mode === "demo"
+                        ? "Example results"
+                        : !editing && report?.source.mode === "custom"
+                          ? "Previous draft results"
+                          : "Test results"}
+                </h2>
+                {report && (
+                  <button
+                    className="ib"
+                    disabled={busy}
+                    aria-label="Reset example"
+                    title="Reset example"
+                    onClick={() => reset()}
+                  >
+                    <Icon name="reset" />
+                  </button>
+                )}
+              </div>
+              <div className="result-content" aria-live="polite">
+                {busy ? (
+                  <div className="empty">
+                    <h3>
+                      {pending === "verify"
+                        ? "Checking your fix…"
+                        : "Looking for a failing case…"}
+                    </h3>
+                    <p>
+                      {editing
+                        ? "Your function runs in isolated containers. This can take about a minute."
+                        : "Testing the built-in example."}
+                    </p>
+                  </div>
+                ) : checked ? (
+                  <Checked value={checked} />
+                ) : frame && report ? (
+                  <Evidence record={frame} report={report} />
+                ) : report ? (
+                  <div className="empty">
+                    <h3>{STATUS[report.status]}</h3>
+                    <p>
+                      {report.tested} of {report.requested} inputs tested. Other
+                      inputs could still fail.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="empty">
+                    <img className="lens" src="/lens.svg" alt="" />
+                    <h3>Which input breaks this code?</h3>
+                    <p>
+                      {editing
+                        ? "Run your function to look for a failing input."
+                        : "Try the example to find a small input that gives the wrong answer."}
+                    </p>
+                  </div>
+                )}
+              </div>
+              {!busy && replay}
+              <div className="next-foot">{actions()}</div>
+            </section>
+          </div>
+          <div className="footline">
+            <span>
+              <Icon name={editing ? "edit" : "book"} size={15} />
+              {editing ? "Draft kept until reload" : "Built-in example"}
+            </span>
+            {report ? (
+              <button
+                className="hint"
+                disabled={busy}
+                onClick={() =>
+                  download(`find-my-bug-${report.run_id.slice(0, 8)}.json`, {
+                    ...report,
+                    verification: verified,
+                  })
+                }
+              >
+                <Icon name="download" size={16} />
+                Export results
               </button>
+            ) : (
               <span>
-                Passing these tests does not mean your code works for every
-                input.
+                <i />
+                Local practice
               </span>
-            </footer>
+            )}
           </div>
-        )}
-      </main>
-    </div>
-  );
-}
-function Guide({ onBack }: { onBack: () => void }) {
-  return (
-    <div className="page-content guide">
-      <div className="eyebrow">GETTING STARTED</div>
-      <h1>A small input makes a bug easier to see.</h1>
-      <p className="guide-intro">
-        Practice sorting, binary search, and maximum subarray problems in
-        Python. Start with a built-in example; editing and running your own code
-        requires Docker.
-      </p>
-      {[
-        [
-          "01",
-          "Read the problem and try some code",
-          "Use the example to get started, or choose Your code and fill in the solve function. Check the problem's rules and example output first.",
-        ],
-        [
-          "02",
-          "Compare the answers",
-          "Click Find a failing case. If we find a wrong answer, we try smaller inputs that still fail. Compare Expected with Your output. The result is a useful small example, not necessarily the smallest possible one.",
-        ],
-        [
-          "03",
-          "Make a change and check your fix",
-          "Edit the failed code in the fix editor. We check the displayed failure again, then test other inputs you have not seen. Passing tests does not prove your solution works for every input.",
-        ],
-      ].map(([n, title, text]) => (
-        <article className="guide-card" key={n}>
-          <span>{n}</span>
-          <div>
-            <h2>{title}</h2>
-            <p>{text}</p>
-          </div>
-        </article>
-      ))}
-      <p>
-        Curious about the algorithm? Open the test details after a run. The
-        repository also includes paired reduction experiments and their
-        limitations.
-      </p>
-      <button className="primary" onClick={onBack}>
-        Try an example <Icon name="arrow" />
-      </button>
+          {report && (
+            <RunDetails
+              key={report.run_id}
+              report={report}
+              verification={verified}
+            />
+          )}
+        </main>
+      )}
+      <dialog ref={config} aria-label="Advanced settings">
+        <div className="modal-head">
+          <h2>Advanced settings</h2>
+          <button
+            className="ib"
+            aria-label="Close settings"
+            onClick={() => config.current?.close()}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+        <label className="example-select">
+          Choose an example
+          <select
+            value={example}
+            onChange={(e) => setExample(e.target.value as typeof variant)}
+          >
+            <option value="buggy">Buggy example</option>
+            <option value="correct">Correct example</option>
+          </select>
+        </label>
+        <p>
+          Switching examples clears the current results and keeps your draft.
+        </p>
+        <Settings value={options} onChange={setOptions} busy={busy} />
+        <button
+          className="main-btn"
+          disabled={!configValid}
+          onClick={() => {
+            if (example !== variant) {
+              reset();
+              setVariant(example);
+            }
+            setSettings(options);
+            config.current?.close();
+          }}
+        >
+          Done
+        </button>
+      </dialog>
     </div>
   );
 }

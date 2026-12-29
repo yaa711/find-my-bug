@@ -31,7 +31,7 @@ export function App() {
   if (!data)
     return (
       <main className="loading-page">
-        <div className="brand-mark">[·]</div>
+        <img src="/favicon.svg" alt="" width={48} height={48} />
         <h1>Find My Bug</h1>
         {error ? (
           <>

@@ -4,13 +4,12 @@ The screenshots in the README come from the current local app. No outputs are mo
 
 ## Walk through it
 
-1. Start the app using the [README](../README.md#run-locally). Leave **Array sorting**, **Try an example**, and **Buggy example** selected.
-2. Click **Find a failing case**. The example removes repeated numbers, so `[0, 0]` produces `[0]` instead of `[0, 0]`.
-3. Open **A question to think about**. Compare the two outputs before looking at the working example.
-4. Select **Show a working example** in **Check your fix**, then click **Check your fix**. The built-in `sorted(numbers)` function passes the displayed failure and the separate set of 100 unseen inputs.
-5. To try your own change, select **Edit your fix**. Your draft starts from the failed source and requires Docker to run. Switching to the working example does not replace that draft.
-
-The old failure and unseen-input counts are separate. Passing either set is not proof of correctness.
+1. Start the app using the [README](../README.md#run-locally). Leave **Array sorting** and **Example** selected.
+2. Click **Find a failing case**. The second zero is missing. The function returns `[0]` for `[0, 0]`.
+3. Choose **Replay** or select an input to inspect the expected and actual values at that step. On a phone, open **Show steps** first. Return to the last step and select **Why stop here?** to see the passing input `[0]`. This comparison appears only when the recorded attempts support it.
+4. Choose **Get a hint**. Read the question about line 3, then try **Explain this line**.
+5. Select **See a fix** to compare the code. Click **Check fix**. The working example passes the previous failure and 100 separate inputs. Passing these tests cannot guarantee correctness on every input.
+6. Select **Review failure**, then **Your code** to try your own change. Drafts stay in the browser until reload. **Run my code** requires Docker and checks the final failure and the same set of 100 inputs. Replaying an intermediate step does not change the regression check.
 
 ## Refresh the screenshots
 
@@ -23,10 +22,11 @@ LAB_REFRESH_DEMOS=1 LAB_TEST_PORT=8876 npm --prefix frontend run test:e2e -- dem
 
 If using an installed Google Chrome instead of Playwright Chromium, add `LAB_BROWSER_CHANNEL=chrome`. Choose a free port if 8876 is already in use. The capture starts its own local server and stops it afterward.
 
-The command checks actual results before saving:
+The capture checks the live results before saving four images.
 
-- `images/workbench.png`: the starting page at desktop width.
-- `images/check-fix.png`: the failure and successful working-example check.
-- `images/mobile.png`: the same results at a 390-pixel viewport.
+- `images/workbench.png` shows the starting page at desktop width.
+- `images/failure.png` shows the hint, the missing value and the reduction steps.
+- `images/check-fix.png` shows the regression check and separate test count.
+- `images/mobile.png` shows the failure at a 390-pixel viewport.
 
-Run IDs vary between captures. Review all three images after regeneration. This documentation capture is opt-in; ordinary CI does not overwrite the screenshots.
+Review all four images after regeneration. Ordinary CI does not overwrite the screenshots.
