@@ -1,16 +1,8 @@
 import { useState } from "react";
-import { errorMessage, request } from "./api";
+
 import { Icon } from "./Icons";
-import type {
-  Case,
-  Failure,
-  Health,
-  Report,
-  Status,
-  Task,
-  Verification,
-} from "./types";
-const STATUS: Record<Status, string> = {
+import type { Case, Failure, Report, Status, Verification } from "./types";
+export const STATUS: Record<Status, string> = {
   passed: "No errors found in these tests",
   wrong_answer: "Found a failing case",
   exception: "Execution error",
@@ -24,7 +16,7 @@ const STOP: Record<string, string> = {
   budget_exhausted: "Reduction budget exhausted",
   time_limit: "Time limit reached",
   unstable_failure: "Failure is not reproducible",
-  infrastructure_error: "Runner failed; reduction stopped",
+  infrastructure_error: "Reduction stopped because the runner failed",
 };
 const PROMPTS = [
   { id: "failure_only", label: "Failure only" },
@@ -60,53 +52,16 @@ function InputView({
 function Output({ value }: { value: unknown }) {
   return <code>{JSON.stringify(value) ?? "No return value"}</code>;
 }
-export function Results({
+export function RunDetails({
   report,
-  task,
-  health,
-  busy,
-  setBusy,
   verification,
-  onVerified,
 }: {
-  report: Report | null;
-  task: Task;
-  health: Health;
-  busy: boolean;
-  setBusy: (value: boolean) => void;
+  report: Report;
   verification: Verification | null;
-  onVerified: (value: Verification) => void;
 }) {
+  const [error, setError] = useState("");
   const [prompt, setPrompt] = useState("reduced");
   const [copied, setCopied] = useState(false);
-  const [repairMode, setRepairMode] = useState<"demo" | "custom">("custom");
-  const [repairCode, setRepairCode] = useState(
-    report?.source.code ?? task.buggy,
-  );
-  const [error, setError] = useState("");
-  if (!report)
-    return (
-      <section className="panel empty-result" aria-live="polite">
-        <div className="empty-diagram">
-          <span>[ 8, 3, …, 8 ]</span>
-          <Icon name="arrow" />
-          <span className="empty-small">[ 0, 0 ]</span>
-        </div>
-        <h2>
-          {busy
-            ? "Running tests\u2026"
-            : "Your failing example will appear here."}
-        </h2>
-        <p>
-          {busy
-            ? "Actual results will appear here when the run completes."
-            : "Click Find a failing case to test the code above."}
-        </p>
-        <span className="empty-label">
-          Illustration only · No experiment results yet
-        </span>
-      </section>
-    );
   const reduction = report.shrink;
   const failure = report.failure;
   const reduced = reduction?.reduced;
@@ -119,7 +74,7 @@ export function Results({
   const hasPrompts = Object.keys(report.prompts).length > 0;
   async function copyPrompt() {
     try {
-      await navigator.clipboard.writeText(report!.prompts[activePrompt]);
+      await navigator.clipboard.writeText(report.prompts[activePrompt]);
       setCopied(true);
     } catch {
       setError(
@@ -127,185 +82,9 @@ export function Results({
       );
     }
   }
-  async function verifyRepair() {
-    setBusy(true);
-    setError("");
-    try {
-      onVerified(
-        await request<Verification>("verify", {
-          run_id: report!.run_id,
-          mode: repairMode,
-          variant: "correct",
-          code: repairCode,
-          count: 100,
-        }),
-      );
-    } catch (error) {
-      setError(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  }
   return (
-    <div className="results" aria-live="polite">
-      <div className="results-heading">
-        <h2>
-          2. Look at this result{" "}
-          <span className="mono">#{report.run_id.slice(0, 8)}</span>
-        </h2>
-        <span
-          className={`result-status ${report.status === "passed" ? "success" : "warning"}`}
-        >
-          {STATUS[report.status]}
-        </span>
-      </div>
-      {failure ? (
-        <section className="panel failing-example">
-          <div className="eyebrow">
-            {reduced
-              ? "A SMALL INPUT THAT STILL FAILS"
-              : "THE INPUT THAT FAILED"}
-          </div>
-          <InputView value={(reduced ?? failure).input} />
-          <ResultPair record={reduced ?? failure} />
-          <p>
-            This result belongs to the code you last ran. Editing your draft
-            does not update it.
-          </p>
-          {report.status === "wrong_answer" ? (
-            <details className="thinking-hint">
-              <summary>A question to think about</summary>
-              <p>
-                {task.id === "sort"
-                  ? "Does your result keep every number, including repeated numbers, in ascending order?"
-                  : task.id === "first_index"
-                    ? "If the target appears more than once, which index does the problem ask for? What if it is absent?"
-                    : "Which consecutive numbers give the largest sum? Remember that the chosen group cannot be empty."}
-              </p>
-            </details>
-          ) : null}
-        </section>
-      ) : (
-        <div className="panel passed-panel">
-          <Icon name="check" />
-          <p>
-            {report.status === "passed"
-              ? "These tests found no errors."
-              : "Not all requested tests completed."}{" "}
-            This is not a proof of correctness for every input.
-          </p>
-        </div>
-      )}
-      <section className="panel repair-panel">
-        <div className="panel-heading">
-          <h2>
-            <Icon name="check" /> 3. Check your fix
-          </h2>
-          <span className="muted">Check against 100 unseen inputs</span>
-        </div>
-        <div className="repair-body">
-          <div className="repair-intro">
-            <p>
-              Start from the code that failed. Make a change below, then check
-              the failing example and other unseen inputs.
-            </p>
-            <div className="segmented">
-              <button
-                disabled={busy}
-                aria-pressed={repairMode === "demo"}
-                className={repairMode === "demo" ? "selected" : ""}
-                onClick={() => setRepairMode("demo")}
-              >
-                Show a working example
-              </button>
-              <button
-                disabled={busy}
-                aria-pressed={repairMode === "custom"}
-                className={repairMode === "custom" ? "selected" : ""}
-                onClick={() => setRepairMode("custom")}
-              >
-                Edit your fix
-              </button>
-            </div>
-          </div>
-          <textarea
-            className="repair-code"
-            aria-label="Repair Python code"
-            spellCheck={false}
-            readOnly={repairMode === "demo" || busy}
-            value={repairMode === "demo" ? task.correct : repairCode}
-            onChange={(e) => setRepairCode(e.target.value)}
-          />
-          <div className="repair-actions">
-            <span className="muted">
-              {repairMode === "demo"
-                ? "This runs the built-in working example. Your edited draft is kept separately."
-                : health.runner.available
-                  ? "Your repair will run inside Docker."
-                  : "Requires Docker. You can verify the correct demo first."}
-            </span>
-            <button
-              className="primary"
-              disabled={
-                busy ||
-                (repairMode === "custom" &&
-                  (!health.runner.available || !repairCode.trim()))
-              }
-              onClick={verifyRepair}
-            >
-              <Icon name="check" /> Check your fix
-            </button>
-          </div>
-          {error ? (
-            <p className="field-error" role="alert">
-              {error}
-            </p>
-          ) : null}
-          {verification ? (
-            <div
-              className={`verification-result ${verification.status === "passed" && (!verification.regression || verification.regression.status === "passed") ? "good" : "bad"}`}
-              role="status"
-            >
-              <strong>
-                Unseen inputs: {STATUS[verification.status]} ·{" "}
-                {verification.passed}/{verification.tested}
-              </strong>
-              {verification.regression ? (
-                <div className="regression-result">
-                  <strong>
-                    Previous failing example:{" "}
-                    {verification.regression.status === "passed"
-                      ? "passed"
-                      : "still fails"}
-                  </strong>
-                  <InputView value={verification.regression.input} compact />
-                  <ResultPair record={verification.regression} />
-                </div>
-              ) : null}
-              <p>
-                Verification seed {verification.seed} · Overlap with prior
-                inputs: {verification.overlap_count} · Requested:{" "}
-                {verification.requested} inputs
-              </p>
-              <p>{verification.claim}</p>
-              <details>
-                <summary>View the code checked in this result</summary>
-                <pre>{verification.source.code}</pre>
-              </details>
-              <p>
-                This records the last checked code. Editing the fix above does
-                not update these results.
-              </p>
-              {verification.failures[0] ? (
-                <details>
-                  <summary>Inspect the first verification failure</summary>
-                  <pre>{JSON.stringify(verification.failures[0], null, 2)}</pre>
-                </details>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      </section>
+    <div className="results">
+      {error && <p role="alert">{error}</p>}
       <details className="test-details">
         <summary>Test details and how the input got smaller</summary>
         <p className="evidence-note" data-testid="recorded-settings">
@@ -350,7 +129,7 @@ export function Results({
           />
         </div>
         <p className="evidence-note">
-          Recorded source:{report.source.provenance} ·{" "}
+          Recorded source: {report.source.provenance} ·{" "}
           {report.source.mode === "demo"
             ? "fixed trusted function"
             : "Python code in Docker"}{" "}
@@ -359,7 +138,7 @@ export function Results({
         </p>
         {failure ? (
           <div className="panel failing-example">
-            <div className="eyebrow">ORIGINAL INPUT</div>
+            <div className="eyebrow">Original input</div>
             <InputView value={failure.input} />
             <ResultPair record={failure} />
           </div>
@@ -396,8 +175,8 @@ export function Results({
               </summary>
               <p className="field-help">
                 Skipped inputs do not consume calls. Accepted reductions have a
-                separate confirmation call. This is an algorithm trace, not a
-                line-by-line code trace.
+                separate confirmation call. This trace describes reduction
+                decisions.
               </p>
               <p>
                 Complexity (length, absolute-value sum including target):{" "}
@@ -437,7 +216,7 @@ export function Results({
       </details>
       {hasPrompts ? (
         <details className="model-details">
-          <summary>Copy feedback for an AI assistant (optional)</summary>
+          <summary>Copy repair feedback (optional)</summary>
           <section className="panel feedback-panel">
             <div className="panel-heading">
               <h2>
@@ -486,6 +265,30 @@ export function Results({
         <p>{report.source.provenance}</p>
         <pre>{report.source.code}</pre>
         <code>{report.source.sha256}</code>
+        {verification && (
+          <>
+            <h3>Last fix checked</h3>
+            <p>{verification.source.provenance}</p>
+            <pre>{verification.source.code}</pre>
+            <code>{verification.source.sha256}</code>
+            <p>
+              Previous failure check{" "}
+              {verification.regression?.status === "passed"
+                ? "passed"
+                : verification.regression
+                  ? STATUS[verification.regression.status].toLowerCase()
+                  : "unavailable"}
+              . {verification.passed} of {verification.tested} separate tests
+              passed.
+            </p>
+            <p>
+              Verification seed {verification.seed}. Overlap with prior inputs:{" "}
+              {verification.overlap_count}. Requested {verification.requested}{" "}
+              inputs.
+            </p>
+            <p>{verification.claim}</p>
+          </>
+        )}
       </details>
     </div>
   );
@@ -515,7 +318,7 @@ function ResultPair({ record }: { record: Failure }) {
         <Output value={record.expected} />
       </div>
       <div>
-        <span>Your output</span>
+        <span>Actual output</span>
         <Output value={record.actual} />
       </div>
       {record.message ? <p>{record.message}</p> : null}

@@ -2,7 +2,7 @@
 
 Find My Bug helps you find a small input that your Python code gets wrong. Compare the expected answer with your output, change your code, and check the fix.
 
-It currently supports three practice problems: sorting, binary search, and maximum subarray. Built-in examples work without Docker; running your own code needs Docker.
+Practice sorting, binary search, and maximum subarray problems. Built-in examples work without Docker. You only need Docker to run your own code.
 
 ![Find My Bug: choose a Python problem and find a failing case](docs/images/workbench.png)
 
@@ -17,16 +17,20 @@ def solve(numbers):
 
 For `[0, 0]`, the expected result is `[0, 0]`. The function returns `[0]`.
 
-The sorting demo uses this bug to show how reduction works. Removing either element makes the test pass, so the remaining pair makes the problem easy to explain.
+Click **Replay** to see how a 12-number input became two zeros. On a phone, open **Show steps** first. Select **Why stop here?** to see a shorter input that passed.
 
-Below, **Show a working example** checks `sorted(numbers)`: the old failing input passes, along with 100 unseen inputs. This is a built-in demonstration, not a claim that every input will pass.
+**Get a hint** highlights one line and asks a question. Choose **Explain this line** for a fuller explanation.
 
-![Find My Bug: the duplicate-removal failure and a checked working example](docs/images/check-fix.png)
+![A hint highlights set(numbers) beside the missing zero and the six recorded reduction steps](docs/images/failure.png)
+
+Choose **See a fix** to compare the two functions, then **Check fix**. In this example, `sorted(numbers)` passes the original regression check and 100 separate tests. Other inputs could still fail.
+
+![Separate results for the previous failure and 100 unseen inputs](docs/images/check-fix.png)
 
 <details>
 <summary>See the same demo on a narrow screen</summary>
 
-<img src="docs/images/mobile.png" alt="Find My Bug failing case and fix check at mobile width" width="354">
+<img src="docs/images/mobile.png" alt="The missing zero and collapsed replay controls on a phone" width="354">
 
 </details>
 
@@ -51,10 +55,10 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765).
 
 The Python backend uses the standard library. You can try the built-in examples without Docker:
 
-1. Select **Array sorting** and the buggy built-in example.
+1. Leave **Array sorting** and **Example** selected.
 2. Click **Find a failing case**.
-3. Compare **Expected** with **Your output** in the failing example.
-4. Select **Show a working example**, then **Check your fix** to try the checking workflow without Docker.
+3. Compare **Expected** with **Example output**. Try **Get a hint**.
+4. Select **See a fix**, then **Check fix**.
 
 ## Test your own code
 
@@ -64,7 +68,7 @@ Start Docker and build the runner image from the repository root:
 docker build -t counterexample-lab-runner:1 runner
 ```
 
-Choose **Your code** in the interface and paste a complete `solve` function. The runner includes the Python standard library.
+Choose **Your code**, paste a complete `solve` function and click **Run my code**. The runner includes the Python standard library. Each problem keeps its draft until you reload the page. Click **Check again** if you started Docker after opening the page.
 
 | Task | Function | Expected behavior |
 |---|---|---|
@@ -105,13 +109,13 @@ See the [method, limitations, and raw results](benchmarks/README.md) before inte
 
 ## Checking a repair
 
-The fix editor starts with the code from your last run. Edit it and click **Check your fix**. The app rechecks the displayed failing input, then runs a separate set of unseen inputs. Those results are reported separately: passing the old example alone does not mean the fix works elsewhere.
+After a failure, edit **Your code** and click **Run my code**. This checks the final failing input, even if you replayed an earlier step. The app reports that result separately from the next 100 tests. Choose **Start a new search** to discover a different failure with the current settings.
 
-Your edited code runs in Docker. **Show a working example** runs the built-in correct function instead and keeps your draft intact.
+Your edited code runs in Docker. **See a fix** and **Check fix** use the built-in working example and keep your draft intact. The keyboard shortcut (Ctrl+Enter or ⌘+Enter) only runs a visible test action. It never reveals a hint or solution.
 
 The unseen set excludes inputs used during discovery and reduction. Repeating a check on the same run reuses that set, so it is not fresh evidence after repeated attempts to tune a fix.
 
-Optional copyable prompts are under **Copy feedback for an AI assistant**. The app does not make model API calls.
+Optional copyable prompts are under **Copy repair feedback (optional)**. The app does not make model API calls.
 
 The built-in candidates are teaching examples. No model-repair study is included yet. The [experiment protocol](docs/EXPERIMENTS.md) describes how to compare feedback conditions across independently generated candidate programs.
 
@@ -157,6 +161,8 @@ cd frontend
 npx playwright install chromium
 npm run test:e2e
 ```
+
+Set `LAB_DOCKER_TESTS=1` for the optional browser test that runs and repairs a Python draft. See the [demo instructions](docs/DEMO.md#refresh-the-screenshots) for the optional screenshot test.
 
 To build a ZIP with source and the compiled interface, run `python3 scripts/package.py` after building the frontend. The output is `artifacts/find-my-bug.zip`.
 
